@@ -16,4 +16,6 @@ jobs:
       - run: pytest -q
       - run: python -m guardrails_lite --help
       - run: python -m guardrails_lite scan examples/leaky_doc.md --json > /dev/null || test $? -eq 1
+      - run: python -m guardrails_lite scan examples/prompt_injection.txt --html report.html --sarif report.sarif > /dev/null || test $? -eq 1
+      - run: python -c "import json,sys; d=json.load(open('report.sarif')); sys.exit(0 if len(d['runs'][0]['results']) == 14 else 1)"
       - run: python benchmarks/run.py

@@ -6,7 +6,8 @@ import json
 from pathlib import Path
 
 from conftest import SAMPLE_AWS_KEY_ID
-from guardrails_lite.cli import main, render_report, visible
+from guardrails_lite import __version__
+from guardrails_lite.cli import color_enabled, main, render_report, visible
 from guardrails_lite.scanner import scan
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -244,7 +245,12 @@ def test_version_flag(capsys):
     """--version prints and exits 0 without raising a traceback."""
     code, out, _ = run(capsys, "--version")
     assert code == 0
-    assert "guardrails-lite 1.0.0" in out
+    assert f"guardrails-lite {__version__}" in out
+
+
+def test_package_version_matches_pyproject():
+    text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert f'version = "{__version__}"' in text
 
 
 def test_no_arguments_is_usage_error(capsys):
@@ -350,3 +356,102 @@ def test_stdin_scan(capsys, monkeypatch):
     code, out, _ = run(capsys, "scan", "--stdin")
     assert code == 1
     assert "jane@example.com" in out
+
+
+def test_scan_html_flag_writes_report(tmp_path, capsys):
+    doc = tmp_path / "doc.txt"
+    doc.write_text("mail jane@example.com", encoding="utf-8")
+    out_html = tmp_path / "report.html"
+    code, out, err = run(capsys, "scan", "--html", str(out_html), str(doc))
+    assert code == 1
+    content = out_html.read_text(encoding="utf-8")
+    assert content.startswith("<!doctype html>")
+    assert "jane@example.com" in content
+    assert "wrote HTML report" in err
+    assert "jane@example.com" in out
+
+
+def test_scan_html_report_is_byte_identical_across_runs(tmp_path, capsys):
+    doc = tmp_path / "doc.txt"
+    doc.write_text("mail jane@example.com and 13800138000", encoding="utf-8")
+    first = tmp_path / "one.html"
+    second = tmp_path / "two.html"
+    run(capsys, "scan", "--html", str(first), str(doc))
+    run(capsys, "scan", "--html", str(second), str(doc))
+    assert first.read_bytes() == second.read_bytes()
+
+
+def test_scan_sarif_flag_writes_sarif(tmp_path, capsys):
+    doc = tmp_path / "doc.txt"
+    doc.write_text("mail jane@example.com", encoding="utf-8")
+    out_sarif = tmp_path / "out.sarif"
+    code, _, err = run(capsys, "scan", "--sarif", str(out_sarif), str(doc))
+    assert code == 1
+    payload = json.loads(out_sarif.read_text(encoding="utf-8"))
+    assert payload["runs"][0]["results"][0]["ruleId"] == "email"
+    assert "wrote SARIF" in err
+
+
+def test_scan_html_and_sarif_combine_with_json(tmp_path, capsys):
+    doc = tmp_path / "doc.txt"
+    doc.write_text("mail jane@example.com", encoding="utf-8")
+    html_out = tmp_path / "r.html"
+    sarif_out = tmp_path / "r.sarif"
+    code, out, err = run(
+        capsys,
+        "scan",
+        "--json",
+        "--html",
+        str(html_out),
+        "--sarif",
+        str(sarif_out),
+        str(doc),
+    )
+    assert code == 1
+    assert json.loads(out)["findings"][0]["detector"] == "email"
+    assert html_out.exists() and sarif_out.exists()
+    assert "wrote HTML report" in err and "wrote SARIF" in err
+
+
+def test_scan_html_to_unwritable_path_is_usage_error(tmp_path, capsys):
+    doc = tmp_path / "doc.txt"
+    doc.write_text("mail jane@example.com", encoding="utf-8")
+    blocker = tmp_path / "not_a_dir.txt"
+    blocker.write_text("x", encoding="utf-8")
+    code, _, err = run(capsys, "scan", "--html", str(blocker / "r.html"), str(doc))
+    assert code == 2
+    assert "error:" in err
+    assert "Traceback" not in err
+
+
+def test_scan_directory_prints_batch_summary(tmp_path, capsys):
+    (tmp_path / "a.md").write_text("mail a@example.com", encoding="utf-8")
+    (tmp_path / "b.md").write_text("just deployment notes", encoding="utf-8")
+    code, out, _ = run(capsys, "scan", str(tmp_path))
+    assert code == 1
+    assert out.count("source") == 2
+    assert "summary" in out
+    assert "2 files" in out
+    assert "1 with findings" in out
+
+
+def test_scan_single_file_has_no_batch_summary(tmp_path, capsys):
+    doc = tmp_path / "a.md"
+    doc.write_text("clean notes", encoding="utf-8")
+    code, out, _ = run(capsys, "scan", str(doc))
+    assert code == 0
+    assert "summary" not in out
+
+
+def test_color_enabled_follows_env(monkeypatch, capsys):
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.delenv("FORCE_COLOR", raising=False)
+    assert color_enabled() is False  # captured stdout is not a TTY
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    assert color_enabled() is True
+    text = "mail jane@example.com"
+    report = render_report(scan(text), text, source="inline")
+    assert "\x1b[" in report and "REDACT" in report
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert color_enabled() is False
+    assert "\x1b[" not in render_report(scan(text), text, source="inline")

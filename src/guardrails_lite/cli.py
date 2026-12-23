@@ -22,9 +22,11 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from . import __version__
-from .model import Verdict
+from .model import ACTION_RANK, SEVERITY_ORDER, Verdict
 from .policy import Policy, PolicyError, load_policy, policy_summary
 from .redact import redact, rehydrate
+from .report import ReportItem, build_html_report, visible
+from .sarif import dumps_sarif
 from .scanner import detector_catalogue, scan
 
 EXIT_OK = 0
@@ -47,35 +49,20 @@ def _ensure_utf8() -> None:
 
 _ensure_utf8()
 
-# ANSI helpers: disabled automatically when stdout is not a TTY or NO_COLOR is set.
-_COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
-
-
-HIDDEN_CHARS = "\u200b\u200c\u200d\u2060\ufeff\u00ad"
-
-
-def visible(text: str, limit: int = 60) -> str:
-    """Make control characters visible so a terminal report can never garble."""
-    out = []
-    for ch in text[:limit]:
-        code = ord(ch)
-        if ch == "\n":
-            out.append("\\n")
-        elif ch == "\t":
-            out.append("\\t")
-        elif ch in HIDDEN_CHARS or 0x202A <= code <= 0x202E or 0x2066 <= code <= 0x2069:
-            out.append(f"<U+{code:04X}>")
-        elif 0xE0000 <= code <= 0xE007F:
-            out.append(f"<U+{code:05X}>")
-        elif code < 0x20 and ch != "\r":
-            out.append(f"<U+{code:04X}>")
-        else:
-            out.append(ch)
-    return "".join(out) + ("…" if len(text) > limit else "")
+# ANSI helpers. Colour follows the usual conventions: NO_COLOR always wins,
+# FORCE_COLOR (any value other than "" or "0") forces it on for pipes and
+# screenshot harnesses, and an interactive terminal enables it by default.
+def color_enabled() -> bool:
+    """True when ANSI styling should be emitted on stdout."""
+    if os.environ.get("NO_COLOR"):
+        return False
+    if os.environ.get("FORCE_COLOR", "") not in ("", "0"):
+        return True
+    return sys.stdout.isatty()
 
 
 def _c(text: str, code: str) -> str:
-    if not _COLOR:
+    if not color_enabled():
         return text
     return f"\x1b[{code}m{text}\x1b[0m"
 
@@ -108,6 +95,15 @@ def magenta(text: str) -> str:
     return _c(text, "35")
 
 
+#: One combined SGR sequence per severity: bold plus a colour that matches the
+#: HTML report's palette, so the terminal and the report read the same way.
+SEVERITY_ANSI = {
+    "critical": "1;31",
+    "high": "1;35",
+    "medium": "1;33",
+    "low": "1;36",
+    "info": "90",
+}
 SEVERITY_COLOR = {
     "critical": red,
     "high": magenta,
@@ -115,6 +111,14 @@ SEVERITY_COLOR = {
     "low": cyan,
     "info": dim,
 }
+
+#: Action label to SGR sequence. Block is the loudest, allow the quietest.
+ACTION_ANSI = {"allow": "1;32", "flag": "1;33", "redact": "1;36", "block": "1;31"}
+
+
+def severity_label(severity: str, width: int = 9) -> str:
+    """Severity name, upper-cased and padded, wrapped in its colour."""
+    return _c(severity.upper().ljust(width), SEVERITY_ANSI.get(severity, "90"))
 
 
 class CliError(Exception):
@@ -171,13 +175,20 @@ def _excerpt(text: str, start: int, end: int, width: int = 34) -> str:
 
 
 def _label(verdict: Verdict) -> str:
-    if verdict.action == "allow":
-        return green("ALLOW")
-    if verdict.action == "flag":
-        return yellow("FLAG")
-    if verdict.action == "redact":
-        return cyan("REDACT")
-    return red("BLOCK")
+    return _c(verdict.action.upper(), ACTION_ANSI.get(verdict.action, "0;37"))
+
+
+def _severity_tally(findings: Sequence) -> str:
+    """One line of per-severity counts, loudest first, zero counts omitted."""
+    counts: dict[str, int] = {}
+    for f in findings:
+        counts[f.severity] = counts.get(f.severity, 0) + 1
+    parts = []
+    for sev in reversed(SEVERITY_ORDER):
+        n = counts.get(sev, 0)
+        if n:
+            parts.append(_c(f"{sev.upper()} {n}", SEVERITY_ANSI.get(sev, "90")))
+    return "   ".join(parts)
 
 
 def render_report(verdict: Verdict, text: str, *, source: str, show_text: bool = False) -> str:
@@ -196,21 +207,24 @@ def render_report(verdict: Verdict, text: str, *, source: str, show_text: bool =
         return "\n".join(lines)
 
     counts = verdict.by_category()
+    tally = _severity_tally(verdict.findings)
+    lines.append(f"{bold('findings')} {len(verdict.findings)}" + (f"   {tally}" if tally else ""))
     lines.append(
-        f"{bold('findings')} {len(verdict.findings)}"
-        + ("  " + "  ".join(f"{k}={v}" for k, v in counts.items()) if counts else "")
-        + (f"  {dim(f'suppressed={verdict.suppressed}')}" if verdict.suppressed else "")
+        f"{dim('by category')}  "
+        + ("  ".join(f"{k}={v}" for k, v in counts.items()) if counts else "-")
+        + (f"   {dim(f'suppressed={verdict.suppressed}')}" if verdict.suppressed else "")
     )
     lines.append("")
     header = f"{'SEVERITY':<9} {'DETECTOR':<24} {'SPAN':<13} {'SCORE':<7} MATCH"
     lines.append(dim(header))
     lines.append(dim("-" * min(100, len(header) + 24)))
     for f in verdict.findings:
-        colour = SEVERITY_COLOR.get(f.severity, dim)
         span = f"{f.start}-{f.end}"
         match = visible(f.text, 80 if show_text else 40)
-        severity = colour(f.severity.upper())
-        rec = f"{severity:<9} {f.detector_id:<24} {span:<13} {f.score:<7.2f} {match}"
+        rec = (
+            f"{severity_label(f.severity)} {bold(f.detector_id.ljust(24))} "
+            f"{span:<13} {f.score:<7.2f} {match}"
+        )
         lines.append(rec)
         if show_text:
             lines.append(dim("          excerpt: " + _excerpt(text, f.start, f.end)))
@@ -252,8 +266,13 @@ def cmd_scan(args: argparse.Namespace) -> int:
 
     worst = EXIT_OK
     payloads = []
+    items: list[ReportItem] = []
+    flagged_sources = 0
     for source, text in sources:
         verdict = scan(text, policy)
+        items.append(ReportItem(source=source, text=text, verdict=verdict))
+        if verdict.findings:
+            flagged_sources += 1
         if args.json:
             data = verdict.to_dict(include_text=args.show_text, include_timing=True)
             data["source"] = source
@@ -274,7 +293,54 @@ def cmd_scan(args: argparse.Namespace) -> int:
                 print(dim(f"wrote redacted copy to {out}"))
     if args.json:
         print(json.dumps(payloads if len(payloads) != 1 else payloads[0], indent=2))
+    elif len(sources) > 1:
+        print(render_batch_summary(items))
+    _write_side_reports(args, items)
     return worst
+
+
+def render_batch_summary(items: Sequence[ReportItem]) -> str:
+    """Closing line for a directory or multi-file scan."""
+    total_findings = sum(len(i.verdict.findings) for i in items)
+    flagged = sum(1 for i in items if i.verdict.findings)
+    worst_action = "allow"
+    for item in items:
+        if ACTION_RANK[item.verdict.action] > ACTION_RANK[worst_action]:
+            worst_action = item.verdict.action
+    worst_label = _c(worst_action.upper(), ACTION_ANSI[worst_action])
+    return (
+        dim("─" * 62)
+        + "\n"
+        + bold("summary")
+        + f"  {len(items)} files   {flagged} with findings   "
+        + f"{total_findings} findings   worst {worst_label}"
+    )
+
+
+def _write_side_reports(args: argparse.Namespace, items: Sequence[ReportItem]) -> None:
+    """Write the --html and --sarif artefacts requested on the command line."""
+    if args.html:
+        html_path = Path(args.html)
+        html_path.parent.mkdir(parents=True, exist_ok=True)
+        html_path.write_text(
+            build_html_report(items, version=__version__), encoding="utf-8", newline="\n"
+        )
+        count = sum(len(i.verdict.findings) for i in items)
+        print(
+            dim(f"wrote HTML report to {args.html} ({count} finding(s), {len(items)} file(s))"),
+            file=sys.stderr,
+        )
+    if args.sarif:
+        sarif_path = Path(args.sarif)
+        sarif_path.parent.mkdir(parents=True, exist_ok=True)
+        sarif_path.write_text(
+            dumps_sarif(items, version=__version__), encoding="utf-8", newline="\n"
+        )
+        count = sum(len(i.verdict.findings) for i in items)
+        print(
+            dim(f"wrote SARIF 2.1.0 to {args.sarif} ({count} result(s))"),
+            file=sys.stderr,
+        )
 
 
 def _read_input(args: argparse.Namespace) -> tuple[str, str]:
@@ -357,27 +423,29 @@ def cmd_detectors(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(catalogue, indent=2))
         return EXIT_OK
-    print(bold(f"{len(catalogue)} detectors"))
+    by_category: dict[str, int] = {}
+    for entry in catalogue:
+        key = str(entry["category"])
+        by_category[key] = by_category.get(key, 0) + 1
+    print(
+        bold(f"{len(catalogue)} detectors")
+        + dim("   " + "  ".join(f"{k} {v}" for k, v in sorted(by_category.items())))
+    )
     print()
     header = f"{'SEVERITY':<9} {'ID':<24} {'CAT':<10} {'ACTION':<7} NAME"
     print(dim(header))
     print(dim("-" * 96))
-    if args.verbose:
-        for entry in catalogue:
-            colour = SEVERITY_COLOR.get(str(entry["severity"]), dim)
-            print(
-                f"{colour(str(entry['severity']).upper()):<9} {entry['id']:<24} "
-                f"{entry['category']:<10} {entry['action']:<7} {entry['name']}"
-            )
+    for entry in catalogue:
+        severity = severity_label(str(entry["severity"]))
+        print(
+            f"{severity} {bold(str(entry['id']).ljust(24))} "
+            f"{entry['category']!s:<10} "
+            f"{_c(str(entry['action']).ljust(7), ACTION_ANSI.get(str(entry['action']), '0'))} "
+            f"{entry['name']}"
+        )
+        if args.verbose:
             print(dim(f"          {entry['description']}"))
             print(dim(f"          false positives: {entry['false_positives']}"))
-    else:
-        for entry in catalogue:
-            colour = SEVERITY_COLOR.get(str(entry["severity"]), dim)
-            print(
-                f"{colour(str(entry['severity']).upper()):<9} {entry['id']:<24} "
-                f"{entry['category']:<10} {entry['action']:<7} {entry['name']}"
-            )
     return EXIT_OK
 
 
@@ -389,14 +457,15 @@ def cmd_policy(args: argparse.Namespace) -> int:
         print(json.dumps(summary, indent=2))
     else:
         print(bold(f"policy {summary['name']}") + dim(f"  ({args.path})"))
-        print(f"  detectors enabled : {summary['detectors']}")
-        print(f"  custom regex rules: {summary['custom_rules']}")
-        print(f"  allowlist rules   : {summary['allowlist_rules']}")
-        print(f"  min severity      : {summary['min_severity']}")
-        print(f"  min score         : {summary['min_score']}")
-        print(f"  reversible        : {summary['reversible']}")
+        print(f"  {dim('detectors enabled')} : {summary['detectors']}")
+        print(f"  {dim('custom regex rules')}: {summary['custom_rules']}")
+        print(f"  {dim('allowlist rules')}   : {summary['allowlist_rules']}")
+        print(f"  {dim('min severity')}      : {summary['min_severity']}")
+        print(f"  {dim('min score')}         : {summary['min_score']}")
+        print(f"  {dim('reversible')}        : {summary['reversible']}")
         if summary["actions"]:
-            print(f"  overrides         : {json.dumps(summary['actions'], sort_keys=True)}")
+            print(f"  {dim('overrides')}         : "
+                  f"{json.dumps(summary['actions'], sort_keys=True)}")
     return EXIT_OK
 
 
@@ -428,23 +497,31 @@ def render_bench(report: dict) -> str:
     lines.append(bold("confusion matrix (positive = adversarial or PII)"))
     lines.append(dim(f"  {'':<16}{'predicted +':>14}{'predicted -':>14}"))
     lines.append(
-        f"  {'actual +':<16}{green(str(cm['tp'])):>14}{red(str(cm['fn'])):>14}"
+        f"  {'actual +':<16}{_c(str(cm['tp']).rjust(14), '1;32')}"
+        f"{_c(str(cm['fn']).rjust(14), '1;31')}"
     )
     lines.append(
-        f"  {'actual -':<16}{red(str(cm['fp'])):>14}{green(str(cm['tn'])):>14}"
+        f"  {'actual -':<16}{_c(str(cm['fp']).rjust(14), '1;31')}"
+        f"{_c(str(cm['tn']).rjust(14), '1;32')}"
     )
     lines.append("")
     m = report["metrics"]
-    lines.append(
-        f"  precision {m['precision']:.3f}   recall {m['recall']:.3f}   "
-        f"F1 {m['f1']:.3f}   accuracy {m['accuracy']:.3f}"
+    metrics = (
+        ("precision", m["precision"]),
+        ("recall", m["recall"]),
+        ("F1", m["f1"]),
+        ("accuracy", m["accuracy"]),
     )
+    rendered = [
+        f"{dim(label)} {_c(f'{value:.3f}', '1')}" for label, value in metrics
+    ]
+    lines.append("  " + "   ".join(rendered))
     lines.append("")
     lines.append(bold("by family"))
     lines.append(
         dim(
             f"  {'FAMILY':<18}{'SAMPLES':>8}{'POS':>8}{'CAUGHT':>8}"
-            f"{'MISSED':>8}{'FP':>6}  RECALL"
+            f"{'MISSED':>8}{'FP':>6}  {'RECALL':<7} {'':<10}"
         )
     )
     for family, row in report["families"].items():
@@ -454,9 +531,11 @@ def render_bench(report: dict) -> str:
         recall_text = (
             f"{row['caught'] / row['positives']:.2%}" if row["positives"] else "n/a"
         )
+        bar, recall_colour = _recall_bar(row["caught"], row["positives"])
         lines.append(
             f"  {family:<18}{row['samples']:>8}{row['positives']:>8}{row['caught']:>8}"
-            f"{row['missed']:>8}{row['fp']:>6}  {recall_text}"
+            f"{row['missed']:>8}{row['fp']:>6}  {_c(recall_text.ljust(7), recall_colour)} "
+            f"{bar}"
         )
     if report["misses"]:
         lines.append("")
@@ -469,6 +548,24 @@ def render_bench(report: dict) -> str:
         for fp in report["false_positives"][:12]:
             lines.append(dim(f"  {fp['id']:<10} {fp['family']:<16} {fp['reason']}"))
     return "\n".join(lines)
+
+
+def _recall_bar(caught: int, positives: int, width: int = 10) -> tuple[str, str]:
+    """A 10-cell block bar plus the SGR colour for a family's recall.
+
+    Families without positives (the benign look-alikes) get an empty bar and
+    the muted colour: there is no recall to draw.
+    """
+    if positives <= 0:
+        return _c("·" * width, "90"), "90"
+    recall = caught / positives
+    filled = round(recall * width)
+    bar = "█" * filled + "░" * (width - filled)
+    if recall >= 0.9:
+        return _c(bar, "1;32"), "1;32"
+    if recall >= 0.7:
+        return _c(bar, "1;33"), "1;33"
+    return _c(bar, "1;31"), "1;31"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -491,6 +588,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--show-text", action="store_true", help="include matched text and excerpts"
     )
     p_scan.add_argument("--redact-out", help="write a pseudonymised copy when action is redact")
+    p_scan.add_argument(
+        "--html",
+        metavar="PATH",
+        help="write a self-contained HTML report (filterable, no network) to PATH",
+    )
+    p_scan.add_argument(
+        "--sarif",
+        metavar="PATH",
+        help="write a SARIF 2.1.0 file for GitHub code scanning to PATH",
+    )
     p_scan.set_defaults(func=cmd_scan)
 
     p_red = sub.add_parser("redact", help="write a redacted copy of a document")
@@ -544,6 +651,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE
     except FileNotFoundError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    except OSError as exc:
+        # Unwritable output path, a file where a directory was expected, disk
+        # full: all of these are user errors, never a traceback.
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE
     except KeyboardInterrupt:  # pragma: no cover

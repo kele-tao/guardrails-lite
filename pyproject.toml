@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "guardrails-lite"
-version = "1.0.0"
-description = "Prompt-injection and PII firewall for LLM apps: 28 detectors, span-accurate redaction, JSON policies, a labelled benchmark with a published confusion matrix. Zero deps."
+version = "1.1.0"
+description = "Prompt-injection and PII firewall for LLM apps: 29 detectors, span-accurate redaction, JSON/YAML policies, HTML and SARIF reports, a labelled benchmark with a published confusion matrix. Zero deps."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }

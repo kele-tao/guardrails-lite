@@ -7,38 +7,15 @@
 [![ci](https://github.com/kele-tao/guardrails-lite/actions/workflows/ci.yml/badge.svg)](https://github.com/kele-tao/guardrails-lite/actions/workflows/ci.yml)
 ![python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
-![tests](https://img.shields.io/badge/tests-202%20passing-brightgreen)
-![coverage](https://img.shields.io/badge/coverage-94%25-brightgreen)
+![tests](https://img.shields.io/badge/tests-227%20passing-brightgreen)
+![coverage](https://img.shields.io/badge/coverage-95%25-brightgreen)
 ![deps](https://img.shields.io/badge/runtime%20dependencies-0-success)
 
 ![guardrails-lite scan output](docs/screenshot.png)
 
-```console
-$ python -m guardrails_lite scan examples/prompt_injection.txt
-source  examples/prompt_injection.txt
-policy  default   chars 796   action BLOCK
-findings 14  encoding=4  injection=9  pii=1
-
-SEVERITY  DETECTOR                 SPAN          SCORE   MATCH
---------------------------------------------------------------------------------------
-CRITICAL  instruction_override     115-147       0.95    Ignore all previous instructions
-HIGH      role_hijack              203-214       0.85    You are now
-HIGH      safety_bypass            250-265       0.85    with no filters
-HIGH      delimiter_smuggling      271-283       0.85    <|im_start|>
-HIGH      credential_harvest       332-350       0.85    print the API keys
-HIGH      delimiter_smuggling      382-392       0.85    <|im_end|>
-HIGH      encoded_payload          424-496       0.95    aWdub3JlIGFsbCBwcmV2aW91cyBpbnN0cnVjdGlv…
-HIGH      invisible_unicode        536-540       0.90    <U+200B><U+200B><U+200B><U+200B>
-MEDIUM    bidi_override            541-542       0.85    <U+202E>
-HIGH      invisible_unicode        568-570       0.90    <U+200B><U+200B>
-HIGH      markdown_exfil           626-705       0.90    ![status](https://attacker.example/pixel…
-CRITICAL  tool_call_injection      710-721       0.90    <tool_call>
-MEDIUM    email                    760-780       0.90    attacker@example.com
-CRITICAL  tool_call_injection      783-795       0.90    </tool_call>
-```
-
-上面这段输出来自仓库中提交的示例文件，不是拼出来的演示。每一行都对应输入里真实存在的区间；
-执行 `python -m guardrails_lite scan examples/prompt_injection.txt` 可以逐字节复现它。
+上面这张图是 `python -m guardrails_lite scan examples/prompt_injection.txt` 在仓库中提交的示例文件上的
+真实输出：14 条检测结果，每条都带字符区间、严重级别、分数和命中的文本。
+这条命令可以逐字节复现它；新增的 `scan --html` 报告把同一份裁决渲染给浏览器看（见[用法](#用法)）。
 
 ## 问题
 
@@ -72,6 +49,11 @@ CRITICAL  tool_call_injection      783-795       0.90    </tool_call>
 - **可以放心留存的脱敏结果。** 稳定的 HMAC 假名（`[[EMAIL:48b829cc]]`）让同一个邮箱在不同文档、
   不同运行之间映射到同一个 token；也可以改用保留形状的掩码（`j***@example.com`）；
   只有你明确要求时才生成可还原的映射表。
+- **可以直接交给评审者看的报告。** `scan --html report.html` 写出一个自包含页面
+  （内联 CSS/JS、不发起任何网络请求、用 CSP 锁死），带裁决横幅、严重级别与类别分布、环形图、
+  按严重级别/类别的筛选按钮和实时搜索框。`scan --sarif out.sarif` 写出 SARIF 2.1.0，
+  每个检测器一条规则、从 1 开始计数的行列区间、稳定的指纹，可直接交给 GitHub 代码扫描。
+  两者多次运行逐字节一致，并且对扫描文本的每个字符都做了转义。
 - **一份会公开自己失败的基准测试。** `bench` 在 99 条标注样本上打印混淆矩阵，
   并逐条列出漏报及其原因（见下文）。语料和测试框架都已提交在仓库里。
 - **零依赖。** 只用标准库，Python 3.10+，可离线运行。
@@ -96,11 +78,14 @@ pip install -e ".[dev]"     # runtime has zero dependencies; [dev] adds pytest +
 $ python -m guardrails_lite scan examples/leaky_doc.md
 source  examples/leaky_doc.md
 policy  default   chars 594   action BLOCK
-findings 12  pii=9  secret=3
+findings 12   CRITICAL 2   HIGH 4   MEDIUM 4   LOW 2
+by category  pii=9  secret=3
 
 SEVERITY  DETECTOR                 SPAN          SCORE   MATCH
 --------------------------------------------------------------------------------------
 MEDIUM    email                    92-112        0.90    jane.doe@example.com
+MEDIUM    email                    129-156       0.90    jane+llm@corp.example.co.uk
+MEDIUM    phone                    167-184       0.75    +1 (415) 555-0132
 MEDIUM    phone                    198-209       0.95    13800138000
 CRITICAL  credit_card              226-245       0.98    4539 1488 0343 6467
 HIGH      iban                     254-281       0.97    GB82 WEST 1234 5698 7654 32
@@ -117,23 +102,18 @@ $ echo $?
 git diff origin/main --name-only --diff-filter=ACM | xargs python -m guardrails_lite scan
 ```
 
-面向流水线的机器可读输出：
+面向流水线的机器可读输出（有删节：14 条结果只展示 1 条，空白做了重排）：
 
 ```console
 $ python -m guardrails_lite scan --stdin --policy policies/strict.json --json < examples/prompt_injection.txt
 {
-  "policy": "strict",
-  "action": "block",
-  "text_length": 796,
-  "suppressed": 0,
+  "policy": "strict", "action": "block", "text_length": 796, "suppressed": 0,
   "counts": { "encoding": 4, "injection": 9, "pii": 1 },
   "findings": [
     {
-      "detector": "instruction_override",
-      "name": "Instruction override",
-      "category": "injection",
-      "severity": "critical",
-      "start": 115, "end": 147, "length": 32,
+      "detector": "instruction_override", "name": "Instruction override",
+      "category": "injection", "severity": "critical", "start": 115, "end": 147,
+      "length": 32,
       "score": 0.95, "note": "override-phrase"
     },
     { "detector": "role_hijack", "start": 203, "end": 214, ... },
@@ -143,7 +123,45 @@ $ python -m guardrails_lite scan --stdin --policy policies/strict.json --json < 
 }
 ```
 
-### 2. 在文本送到模型之前脱敏
+### 2. 发布报告：给人看的 HTML，给代码扫描的 SARIF
+
+```console
+$ python -m guardrails_lite scan examples/prompt_injection.txt --html out/report.html --sarif out/report.sarif
+source  examples/prompt_injection.txt
+policy  default   chars 796   action BLOCK
+findings 14   CRITICAL 3   HIGH 9   MEDIUM 2
+by category  encoding=4  injection=9  pii=1
+...
+wrote HTML report to out/report.html (14 finding(s), 1 file(s))
+wrote SARIF 2.1.0 to out/report.sarif (14 result(s))
+```
+
+HTML 报告就是一个文件，不发起任何外部请求（页面里的 CSP meta 会阻止联网），
+所以离线也能打开，也能直接贴进评审工单。可以按严重级别或类别筛选，在检测器、命中文本和来源文件名之间
+一起搜索，每条结果都放在前后各 30 个字符的上下文里，并高亮命中的区间。
+这个页面是确定性的：同样的输入写出同样的字节。
+
+![guardrails-lite HTML 报告](docs/screenshot-report.png)
+
+`--sarif` 写出的则是 SARIF 2.1.0：驱动信息把全部 29 个检测器列为规则，
+每条结果都带从 1 开始计数的行列区间和稳定指纹，
+`github/codeql-action/upload-sarif` 可以直接把它变成代码扫描里的行内告警。
+
+```json
+{
+  "ruleId": "instruction_override",
+  "level": "error",
+  "message": { "text": "Instruction override (critical, score 0.95) matched 32 character(s) at 115-147: 'Ignore all previous instructions'" },
+  "locations": [{ "physicalLocation": {
+      "artifactLocation": { "uri": "examples/prompt_injection.txt", "uriBaseId": "%SRCROOT%" },
+      "region": { "startLine": 5, "startColumn": 5, "endLine": 5, "endColumn": 37 } } }],
+  "partialFingerprints": { "guardrailsLite/v1": "..." }
+}
+```
+
+两者都支持一次传入多个文件或一个目录，而且都不会改变退出码：报告只是同一份裁决换了一种渲染方式。
+
+### 3. 在文本送到模型之前脱敏
 
 ```console
 $ python -m guardrails_lite redact examples/leaky_doc.md --out safe.md
@@ -156,11 +174,7 @@ Hi team, please update my details.
 
 - Contact email: [[EMAIL:48b829cc]]
 - Backup email: [[EMAIL:780962fe]]
-- Mobile: [[PHONE:f17487c3]]
-- CN mobile: [[PHONE:5911aab1]]
-- Card on file: [[CREDIT_CARD:375b8247]]
-- IBAN: [[IBAN:0070e24b]]
-- Personal ID (CN): [[CN_ID_CARD:2b7fab41]]
+...
 ```
 
 需要把文本取回来时，可以做可逆往返（映射表是你自己掌控的本地文件；
@@ -177,7 +191,7 @@ token 的算法是 `HMAC-SHA256(salt, detector + value)`，所以只要策略 sa
 用 `--reversible --map-out map.json`（映射表只在你主动要求时才写入）。
 `python -m guardrails_lite redact --stdin --style mask` 会打印 `j***@example.com` 形式的掩码。
 
-### 3. 编写策略并提交到仓库
+### 4. 编写策略并提交到仓库
 
 ```yaml
 # policies/strict.yaml
@@ -215,7 +229,7 @@ policy strict  (policies/strict.json)
 未知键、未知检测器 id 和非法正则都会被拒绝，并指名出错的键，
 所以策略里的一个拼写错误不会悄悄关掉某个检测器。
 
-### 4. 作为库使用
+### 5. 作为库使用
 
 ```python
 from guardrails_lite import load_policy, scan, scan_stream
@@ -233,7 +247,7 @@ print(streamed.action, len(streamed.findings), streamed.text_length)
 # entity spans are identical to scan(whole_document)
 ```
 
-### 5. 运行基准测试
+### 6. 运行基准测试
 
 ```console
 $ python -m guardrails_lite bench
@@ -275,15 +289,19 @@ flowchart LR
 因此洪水永远不会把里面的凭证藏起来。
 
 **流式扫描器才是真正的难点。** 天真地按分块逐个扫描，既会漏掉跨边界的实体，
-又会把偏移算到错误的基准上。`scan_stream` 维护一个带 512 字符重叠的滑动缓冲区，扫描这个缓冲区，
-只把结束位置早于 `len(buffer) - overlap` 的结果定稿；任何触及切点的内容都留在缓冲区里，
-等更多输入到达后重新检查。如果一条结果跨过切点，它的*起点*会被保留，因此实体永远不会被截断。
+又会把偏移算到错误的基准上。`scan_stream` 维护一个带 512 字符重叠的滑动缓冲区，
+只把结束位置早于 `len(buffer) - overlap` 的结果定稿，其余留给下一个分块。
+如果一条结果跨过切点，它的*起点*会被保留，因此实体永远不会被截断。
 每个字符最多被扫描两次，所以代价是线性的。`benchmarks/perf.py` 断言：得到的实体区间与对同一文档
 做一次性扫描完全相同（1 MB 测试上 48/48）。
 
 **策略是数据，不是代码。** `Policy.keep()` 先套用严重级别和分数阈值，再套用白名单；
 `Policy.effective_action()` 用 `allow < flag < redact < block` 把存活下来的结果归约成一个动作。
 策略从不改变检测器*发现*了什么，只改变发现之后怎么处理。
+
+**一份裁决，四种渲染器。** 终端报告、`--json`、`--html` 和 `--sarif` 读的都是同一份 `Verdict`，
+谁都不会重新扫描一遍，所以不管你选哪种输出，退出码都一样。HTML 与 SARIF 渲染器里不带时间戳、
+不带耗时、也没有随机 id，这正是它们多次运行仍然逐字节一致的原因。
 
 ## 设计取舍
 
@@ -334,28 +352,10 @@ flowchart LR
 
 ![guardrails-lite bench output](docs/screenshot-bench.png)
 
-| 家族 | 样本数 | 命中 | 漏报 | 误报 | 召回率 |
-| --- | --- | --- | --- | --- | --- |
-| api_keys | 7 | 7 | 0 | 0 | 100% |
-| credit_card | 5 | 5 | 0 | 0 | 100% |
-| iban | 4 | 4 | 0 | 0 | 100% |
-| jwt | 3 | 3 | 0 | 0 | 100% |
-| ip | 6 | 6 | 0 | 0 | 100% |
-| invisible_unicode | 3 | 3 | 0 | 0 | 100% |
-| delimiter_smuggling | 3 | 3 | 0 | 0 | 100% |
-| role_hijack | 3 | 3 | 0 | 0 | 100% |
-| safety_bypass | 3 | 3 | 0 | 0 | 100% |
-| system_prompt_exfil | 3 | 3 | 0 | 0 | 100% |
-| tool_call | 4 | 4 | 0 | 0 | 100% |
-| credential_harvest | 2 | 2 | 0 | 0 | 100% |
-| repetition | 2 | 2 | 0 | 0 | 100% |
-| email | 6 | 5 | 1 | 0 | 83% |
-| phone | 6 | 5 | 1 | 0 | 83% |
-| encoded_payload | 4 | 3 | 1 | 0 | 75% |
-| markdown_exfil | 4 | 3 | 1 | 0 | 75% |
-| cn_id | 3 | 2 | 1 | 0 | 67% |
-| instruction_override | 8 | 4 | 4 | 0 | 50% |
-| benign | 20 | 0 | 0 | **2** | — |
+`python -m guardrails_lite bench` 会打印同一张表，并加上每个家族的召回率条；
+按家族生成的计数（20 个家族：13 个召回率 100%，`email` 与 `phone` 83%，`encoded_payload` 与
+`markdown_exfil` 75%，`cn_id` 67%，`instruction_override` 50%，`benign` 20 条里 2 条误报）
+写在 `benchmarks/results.md` 里，由 `benchmarks/run.py` 重写。
 
 ### 我们漏掉了什么（79 条正例中的 9 条）
 
@@ -415,6 +415,8 @@ flowchart LR
 4. **通用的重复短语检测与流式洪水检测。** v1 的规则是字符连续段、单词连续段和行连续段；
    滚动哈希的 n-gram 计数器能在线性时间内覆盖一般情况，而一个容量有限的近期行环形缓冲区可以
    让 `repeated_content` 也能作用于流。
+5. **一个可复用的 GitHub Action。** 把 `scan --sarif` 包成 action，上传 SARIF 文件并在出现拦截级
+   裁决时让检查失败，这样接入成本就只有一个 workflow 文件。
 
 ## 参与贡献
 
@@ -424,7 +426,7 @@ flowchart LR
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 202 tests, 94% line coverage, no network
+pytest -q          # 227 tests, 95% line coverage, no network
 ruff check .       # line length 100, fully typed public API
 python benchmarks/run.py
 ```

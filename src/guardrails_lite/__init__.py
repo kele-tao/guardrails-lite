@@ -15,9 +15,11 @@ from .detectors import DETECTORS, Detector, all_detectors, get_detector
 from .model import Finding, Severity, Verdict
 from .policy import Policy, PolicyError, load_policy, parse_policy
 from .redact import RedactionResult, ReversibleMap, redact, rehydrate
+from .report import ReportItem, build_html_report
+from .sarif import build_sarif, dumps_sarif
 from .scanner import scan, scan_stream
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 __all__ = [
     "DETECTORS",
@@ -26,10 +28,14 @@ __all__ = [
     "Policy",
     "PolicyError",
     "RedactionResult",
+    "ReportItem",
     "ReversibleMap",
     "Severity",
     "Verdict",
     "all_detectors",
+    "build_html_report",
+    "build_sarif",
+    "dumps_sarif",
     "get_detector",
     "load_policy",
     "parse_policy",

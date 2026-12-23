@@ -4,6 +4,37 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-23
+
+### Added
+
+- `scan --html PATH`: one self-contained HTML report per run (inline CSS/JS, CSP
+  meta that forbids network access) with a verdict banner, severity and category
+  breakdowns, a CSS donut, filter chips by severity and category, live search and
+  a highlighted context excerpt per finding. Byte-identical across runs.
+- `scan --sarif PATH`: SARIF 2.1.0 export with all 29 detectors as rules, 1-based
+  line/column regions computed from the character offsets, stable
+  `guardrailsLite/v1` fingerprints and a cross-platform `artifactLocation.uri`.
+  Ready for `github/codeql-action/upload-sarif`.
+- `report.py` (`build_html_report`, `ReportItem`, `visible`) and `sarif.py`
+  (`build_sarif`, `dumps_sarif`) are exported from the package, so both reports
+  can be built from the library without the CLI.
+- A closing `summary` line for directory and multi-file scans: files scanned,
+  files with findings, total findings and the worst action.
+
+### Changed
+
+- Terminal output: bold coloured severity and action labels, a per-severity tally
+  line and a `by category` line, bold detector ids, a recall bar per family in
+  `bench`, and a category tally in `detectors`.
+- Colour now follows the `NO_COLOR` / `FORCE_COLOR` conventions in addition to
+  TTY detection, so pipes and screenshot harnesses can request ANSI output.
+
+### Fixed
+
+- Package description said 28 detectors; the registry has 29.
+- The `bench` screenshot in the README was rendered from an older layout.
+
 ## [1.0.0] - 2026-11-23
 
 ### Added

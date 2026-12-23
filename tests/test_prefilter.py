@@ -71,7 +71,7 @@ def test_public_api_exports():
         "DETECTORS",
     ):
         assert hasattr(guardrails_lite, name), name
-    assert guardrails_lite.__version__ == "1.0.0"
+    assert guardrails_lite.__version__ == "1.1.0"
 
 
 def test_module_entry_point_runs(capsys, monkeypatch):

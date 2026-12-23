@@ -66,3 +66,6 @@ Fix: an HTML-comment parser for the markdown detector, plus a corpus sample.
    CLI; the library already accepts a strategy per detector id.
 5. **Fuzz harness.** A committed `hypothesis`-free fuzzer (stdlib `random` with a
    fixed seed) for offset invariants on random unicode.
+6. **Reusable GitHub Action.** Wrap `scan --sarif` in an action that uploads the
+   SARIF file and fails the check on a blocking verdict, so adoption is one
+   workflow file (`--html` already covers the human-readable half).
